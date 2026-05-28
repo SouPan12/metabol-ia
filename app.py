@@ -1,18 +1,13 @@
 """
-app.py — Metabolic Intervention AI Dashboard
+app.py — Metabol-IA Dashboard
 Gradio clinical decision-support tool for the Pfizer CDI Hackathon.
 Deploy to Hugging Face Spaces (sdk: gradio).
-
-Hard rules respected:
-  - Models loaded once, never retrained.
-  - Feature order enforced via feature_names.pkl.
-  - Path-1 no-diet rule delegated entirely to the engine.
-  - N/A success probability for pharmacotherapy paths.
-  - Disclaimer shown on every view.
 """
 import warnings
 warnings.filterwarnings("ignore")
 
+import os
+import base64
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
@@ -25,19 +20,28 @@ from predict import (
     _classifier, _feature_names, _label_enc,
 )
 
-# ─── Pre-build SHAP explainer once at startup ────────────────────
-print("Initialising SHAP explainer …")
+# ── Pre-build SHAP explainer once at startup ─────────────────────
+print("Initialising SHAP explainer ...")
 try:
     _explainer = shap.TreeExplainer(_classifier)
     _shap_ok   = True
     print("  SHAP explainer ready.")
 except Exception as _shap_err:
     _shap_ok = False
-    print(f"  SHAP unavailable ({_shap_err}) — will use feature_importances_ fallback.")
+    print(f"  SHAP unavailable ({_shap_err}) -- using feature_importances_ fallback.")
+
+# ── Load logo once at startup ────────────────────────────────────
+def _b64_img(path: str) -> str:
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            return base64.b64encode(f.read()).decode()
+    return ""
+
+_LOGO_B64 = _b64_img("logo.png")
 
 
 # ════════════════════════════════════════════════════════════════
-# Constants
+# Display constants
 # ════════════════════════════════════════════════════════════════
 
 PATH_LIGHT = {
@@ -48,70 +52,187 @@ PATH_LIGHT = {
 }
 
 PILLAR_META = {
-    "diet":     ("Dietary Protocol",      "#1565c0"),
-    "sleep":    ("Sleep Protocol",        "#4527a0"),
-    "stress":   ("Stress & Behavioral",   "#00695c"),
-    "activity": ("Physical Activity",     "#bf360c"),
+    "diet":     ("Dietary Protocol",    "#1565c0"),
+    "sleep":    ("Sleep Protocol",      "#4527a0"),
+    "stress":   ("Stress & Behavioral", "#00695c"),
+    "activity": ("Physical Activity",   "#bf360c"),
+}
+
+# Plain-language versions of every Level-2 protocol
+_PROTOCOL_PLAIN = {
+    "Mediterranean":              "Follow a Mediterranean diet rich in vegetables, olive oil, and fish",
+    "Keto / Very Low-Carb":       "Try a low-carb or ketogenic eating pattern for 8-12 weeks",
+    "Time-Restricted Eating":     "Limit eating to an 8-hour window each day (e.g. 11 am - 7 pm)",
+    "Low-Fat / High-Fiber":       "Choose high-fibre, low-fat foods and cut processed carbohydrates",
+    "Anti-inflammatory Med":      "Adopt an anti-inflammatory Mediterranean diet to reduce inflammation",
+    "Microbiome Repair":          "Eat fermented foods and fibre-rich vegetables daily to support gut health",
+    "CBT-I (in-person)":          "Work with a sleep therapist to rebuild healthy sleep patterns",
+    "Digital CBT-I":              "Use a guided sleep improvement app (CBT-I) for 6 weeks",
+    "CBT-I + telephone support":  "Try a CBT-I sleep programme with weekly phone coaching",
+    "Sleep Hygiene Education":    "Aim for 7-9 hours of sleep and keep a consistent bedtime every night",
+    "CBT for Emotional Eating":   "Work with a therapist to break the stress-eating cycle",
+    "Mindfulness (MBSR)":         "Practice 10-15 minutes of mindfulness or breathing exercises daily",
+    "Stress Management Coaching": "Build daily habits around relaxation, journalling, or outdoor time",
+    "General Lifestyle Coaching": "Focus on consistent habits: regular meals, good sleep, and movement",
+    "Walking Program":            "Start with a 20-minute daily walk and build up gradually each week",
+    "Structured 150min/week":     "Aim for 30 minutes of brisk walking or cycling, 5 days a week",
+    "Structured 200min/week":     "Aim for 40 minutes of moderate exercise most days of the week",
+    "Strength + HIIT":            "Add 2 strength training or HIIT sessions per week alongside cardio",
+    "Community-Adapted Program":  "Join a community walking group or try home-based exercise videos",
+}
+
+# One-sentence friendly plan descriptions per path
+_PATH_PLAN_SENTENCES = {
+    "Lifestyle & Sleep Coaching Only":
+        "Your personalised plan focuses on improving sleep quality and reducing stress through evidence-based coaching.",
+    "Precision Nutrition + Behavioral Coaching":
+        "Your personalised plan centres on targeted nutrition changes and lifestyle coaching to restore metabolic balance.",
+    "Metformin + Low-Carb Nutrition":
+        "Your personalised plan combines Metformin medication with a low-carbohydrate diet and targeted lifestyle changes.",
+    "GLP-1 Therapy + Intensive Lifestyle":
+        "Your personalised plan combines a GLP-1 medication with intensive lifestyle support for meaningful weight and metabolic improvement.",
+}
+
+# Vital area definitions: name → (dependency fields, threshold function)
+# Dependency fields are raw input keys; if any were in missing_vitals → skip area.
+def _area_signal(area: str, vitals: dict):
+    """Return (emoji, label, bg_color, text_color) for a vital area."""
+    G = ("&#128994;", "Healthy",    "#e8f5e9", "#2e7d32")
+    A = ("&#128993;", "Borderline", "#fff8e1", "#f57f17")
+    R = ("&#128308;", "Elevated",   "#ffebee", "#c62828")
+
+    v = vitals
+    if area == "Blood Sugar":
+        if v["HbA1c"] >= 6.5 or v["Fasting_Glucose"] >= 126:   return R
+        if v["HbA1c"] >= 5.7 or v["Fasting_Glucose"] >= 100:   return A
+        return G
+    if area == "Insulin Sensitivity":
+        if v["HOMA_IR"] > 3.5:  return ("&#128308;", "Resistant",  "#ffebee", "#c62828")
+        if v["HOMA_IR"] > 2.0:  return ("&#128993;", "Borderline", "#fff8e1", "#f57f17")
+        return ("&#128994;", "Sensitive", "#e8f5e9", "#2e7d32")
+    if area == "Inflammation":
+        if v["hsCRP"] > 3.0:   return R
+        if v["hsCRP"] > 1.0:   return A
+        return G
+    if area == "Sleep Quality":
+        if v["Sleep_Hours"] < 6:   return R
+        if v["Sleep_Hours"] < 7:   return A
+        return G
+    if area == "Physical Activity":
+        if v["Physical_Activity_Mins"] < 75:   return R
+        if v["Physical_Activity_Mins"] < 150:  return A
+        return G
+    if area == "Gut Health":
+        if v["Microbiome_Score"] < 4:   return R
+        if v["Microbiome_Score"] < 7:   return A
+        return G
+    if area == "Stress / HRV":
+        if v["HRV_ms"] < 40:   return R
+        if v["HRV_ms"] < 60:   return A
+        return G
+    return G
+
+# area name → required raw fields (any missing → skip area)
+_AREA_DEPS = {
+    "Blood Sugar":         ["HbA1c", "Fasting_Glucose"],
+    "Insulin Sensitivity": ["Fasting_Glucose", "Fasting_Insulin"],
+    "Inflammation":        ["hsCRP"],
+    "Sleep Quality":       ["Sleep_Hours"],
+    "Physical Activity":   ["Physical_Activity_Mins"],
+    "Gut Health":          ["Microbiome_Score"],
+    "Stress / HRV":        ["HRV_ms"],
+}
+
+_AREA_SUBTITLES = {
+    "Blood Sugar":         "HbA1c + fasting glucose",
+    "Insulin Sensitivity": "HOMA-IR index",
+    "Inflammation":        "hsCRP marker",
+    "Sleep Quality":       "hours per night",
+    "Physical Activity":   "minutes per week",
+    "Gut Health":          "microbiome score",
+    "Stress / HRV":        "heart rate variability",
 }
 
 
 # ════════════════════════════════════════════════════════════════
-# HTML builders
+# Enhancement 2 — Branding header
 # ════════════════════════════════════════════════════════════════
 
-def _conf_bars(all_conf, predicted):
+def _make_header() -> str:
+    logo_tag = ""
+    if _LOGO_B64:
+        logo_tag = (
+            f'<img src="data:image/png;base64,{_LOGO_B64}" '
+            f'style="height:70px;margin-right:22px;flex-shrink:0;">'
+        )
+    return f"""
+<div style="display:flex;align-items:center;padding:16px 0 8px;
+            font-family:'Segoe UI',Arial,sans-serif;flex-wrap:wrap;gap:8px;">
+  {logo_tag}
+  <div>
+    <div style="font-size:34px;font-weight:900;color:#1565c0;
+                letter-spacing:-1px;line-height:1.1;">Metabol-IA</div>
+    <div style="font-size:14px;color:#444;font-weight:600;margin-top:3px;">
+      Precision Metabolic Care &mdash; A Novel AI Copilot for Clinicians
+    </div>
+    <div style="font-size:12px;color:#888;margin-top:2px;font-style:italic;">
+      Replacing trial-and-error medicine with a predictive treatment switchboard
+    </div>
+  </div>
+</div>"""
+
+
+# ════════════════════════════════════════════════════════════════
+# HTML builders — Primary card, Plan, Adherence, SHAP
+# ════════════════════════════════════════════════════════════════
+
+def _conf_bars(all_conf: dict, predicted: str) -> str:
     html = ""
     for path, pct in sorted(all_conf.items(), key=lambda x: -x[1]):
         c    = PATH_COLORS[path]
         bold = "font-weight:700;" if path == predicted else "font-weight:400;"
         html += f"""
-        <div style="margin:5px 0;display:flex;align-items:center;gap:8px;">
-          <div style="width:230px;font-size:12px;{bold}color:#333;line-height:1.3;">{path}</div>
-          <div style="flex:1;background:#ddd;border-radius:4px;height:11px;overflow:hidden;">
-            <div style="width:{pct:.1f}%;background:{c};height:100%;border-radius:4px;"></div>
-          </div>
-          <div style="width:46px;text-align:right;font-size:12px;{bold}color:{c};">{pct:.1f}%</div>
-        </div>"""
+<div style="margin:5px 0;display:flex;align-items:center;gap:8px;">
+  <div style="width:230px;font-size:12px;{bold}color:#333;line-height:1.3;">{path}</div>
+  <div style="flex:1;background:#ddd;border-radius:4px;height:11px;overflow:hidden;">
+    <div style="width:{pct:.1f}%;background:{c};height:100%;border-radius:4px;"></div>
+  </div>
+  <div style="width:46px;text-align:right;font-size:12px;{bold}color:{c};">{pct:.1f}%</div>
+</div>"""
     return html
 
 
 def _completeness_badge(dc: dict) -> str:
-    """Render a small data-completeness chip below the primary card banner."""
     provided = dc["provided_features"]
     total    = dc["total_features"]
-    missing  = dc["missing_fields"]
-
     if not dc["is_partial"]:
         return (
-            f"<div style=\"font-size:11px;color:#2e7d32;font-weight:600;"
-            f"margin-top:8px;\">&#10003; Complete data &mdash; "
-            f"prediction based on all {total} model parameters</div>"
+            f'<div style="font-size:11px;color:#2e7d32;font-weight:600;margin-top:8px;">'
+            f'&#10003; Complete data &mdash; prediction based on all {total} model parameters'
+            f'</div>'
         )
-
     label_map = {
-        "Gender": "Biological Sex",
-        "Race": "Race/Ethnicity",
-        "FamilyHistory": "Family History",
-        "Smoking": "Smoking Status",
+        "Gender": "Biological Sex", "Race": "Race/Ethnicity",
+        "FamilyHistory": "Family History", "Smoking": "Smoking Status",
     }
-    missing_labels = ", ".join(label_map.get(f, f) for f in missing)
+    missing_str = ", ".join(label_map.get(f, f) for f in dc["missing_fields"])
     return (
-        f"<div style=\"font-size:11px;color:#b71c1c;font-weight:600;"
-        f"background:#fff8e1;border:1px solid #ffe082;border-radius:5px;"
-        f"padding:5px 10px;margin-top:8px;\">"
-        f"&#9888; Partial data &mdash; prediction based on {provided}/{total} "
-        f"model parameters. Missing: {missing_labels}. "
-        f"Interpret with caution.</div>"
+        f'<div style="font-size:11px;color:#b71c1c;font-weight:600;'
+        f'background:#fff8e1;border:1px solid #ffe082;border-radius:5px;'
+        f'padding:5px 10px;margin-top:8px;">'
+        f'&#9888; Partial data &mdash; prediction based on {provided}/{total} '
+        f'model parameters. Missing: {missing_str}. Interpret with caution.'
+        f'</div>'
     )
 
 
-def _primary_card(result):
+def _primary_card(result: dict) -> str:
     path  = result["primary_path"]
     col   = result["path_color"]
     light = PATH_LIGHT[path]
     conf  = result["confidence"]
     prob  = result["initial_probability"]
-    prob_txt = f"{prob:.1f}%" if prob is not None else "N/A — pharmacotherapy indicated"
+    prob_txt = f"{prob:.1f}%" if prob is not None else "N/A &mdash; pharmacotherapy indicated"
     bars  = _conf_bars(result["all_confidences"], path)
     badge = _completeness_badge(result["data_completeness"])
 
@@ -144,7 +265,7 @@ def _primary_card(result):
 </div>"""
 
 
-def _plan_html(result):
+def _plan_html(result: dict) -> str:
     pharma = result["pharmacotherapy"]
     plan   = result["lifestyle_plan"]
     html   = "<div style=\"font-family:'Segoe UI',Arial,sans-serif;\">"
@@ -166,9 +287,8 @@ def _plan_html(result):
         base  = rec["base_rate"]
         pers  = rec["personalized_rate"]
         delta = pers - base
-        d_str = f"+{delta}%" if delta > 0 else (f"{delta}%" if delta < 0 else "±0%")
+        d_str = f"+{delta}%" if delta > 0 else (f"{delta}%" if delta < 0 else "&#177;0%")
         d_col = "#2e7d32" if delta >= 0 else "#c62828"
-
         html += f"""
 <div style="background:#fff;border-radius:10px;overflow:hidden;
             box-shadow:0 2px 10px rgba(0,0,0,0.09);">
@@ -186,8 +306,7 @@ def _plan_html(result):
         </span>
       </div>
       <div style="background:#eee;border-radius:4px;height:7px;">
-        <div style="width:{min(pers,100)}%;background:{col};height:100%;border-radius:4px;">
-        </div>
+        <div style="width:{min(pers,100)}%;background:{col};height:100%;border-radius:4px;"></div>
       </div>
     </div>
     <div style="font-size:11px;color:#555;line-height:1.55;margin-bottom:6px;">
@@ -196,22 +315,20 @@ def _plan_html(result):
       Source: {rec['citation']} (base {base}%)</div>
   </div>
 </div>"""
-
     html += "</div></div>"
     return html
 
 
-def _adherence_gauge(result):
-    score = result["combined_adherence"]
-    col   = result["path_color"]
-    pct   = score / 100.0
-    # SVG semicircle: arc length of r=80 semicircle ≈ 251.3
+def _adherence_gauge(result: dict) -> str:
+    score   = result["combined_adherence"]
+    col     = result["path_color"]
+    pct     = score / 100.0
     arc_len = 251.3
     dash    = pct * arc_len
 
-    if score >= 60:   grade, gc = "Good outlook",  "#2e7d32"
-    elif score >= 40: grade, gc = "Moderate",       "#e65100"
-    else:             grade, gc = "Challenging",    "#b71c1c"
+    if score >= 60:   grade, gc = "Good outlook", "#2e7d32"
+    elif score >= 40: grade, gc = "Moderate",     "#e65100"
+    else:             grade, gc = "Challenging",  "#b71c1c"
 
     return f"""
 <div style="background:#fff;border-radius:12px;padding:18px 24px;
@@ -225,11 +342,9 @@ def _adherence_gauge(result):
     <path d="M12 100 A83 83 0 0 1 178 100"
           fill="none" stroke="{col}" stroke-width="15" stroke-linecap="round"
           stroke-dasharray="{dash:.1f} {arc_len:.1f}"/>
-    <text x="95" y="86" text-anchor="middle"
-          font-size="30" font-weight="800" fill="{gc}"
-          font-family="Segoe UI,Arial,sans-serif">{score}%</text>
-    <text x="95" y="101" text-anchor="middle"
-          font-size="11" fill="#888"
+    <text x="95" y="86" text-anchor="middle" font-size="30" font-weight="800"
+          fill="{gc}" font-family="Segoe UI,Arial,sans-serif">{score}%</text>
+    <text x="95" y="101" text-anchor="middle" font-size="11" fill="#888"
           font-family="Segoe UI,Arial,sans-serif">{grade}</text>
   </svg>
   <div style="font-size:12px;color:#666;margin-top:4px;line-height:1.55;
@@ -240,8 +355,7 @@ def _adherence_gauge(result):
 </div>"""
 
 
-def _shap_fig(result):
-    """Return a matplotlib Figure: SHAP values or feature-importance fallback."""
+def _shap_fig(result: dict):
     df          = result["_df"]
     path        = result["primary_path"]
     class_names = list(_label_enc.classes_)
@@ -258,12 +372,7 @@ def _shap_fig(result):
     if _shap_ok:
         try:
             sv = _explainer.shap_values(df)
-            # sv shape: (n_samples, n_features, n_classes) in newer shap
-            # or list of arrays in older shap
-            if isinstance(sv, list):
-                shap_row = sv[pred_idx][0]
-            else:
-                shap_row = sv[0, :, pred_idx]
+            shap_row = sv[0, :, pred_idx] if not isinstance(sv, list) else sv[pred_idx][0]
             pairs = sorted(zip(_feature_names, shap_row),
                            key=lambda x: abs(x[1]), reverse=True)[:12]
             names, vals = zip(*pairs)
@@ -294,14 +403,12 @@ def _shap_fig(result):
                       fontsize=8, color="#555")
         note = "SHAP TreeExplainer"
     else:
-        ax.set_xlabel("Contribution  (feature importance × patient deviation from mean)",
+        ax.set_xlabel("Contribution  (feature importance x patient deviation from mean)",
                       fontsize=8, color="#555")
-        note = "Approximation — SHAP unavailable"
+        note = "Approximation -- SHAP unavailable"
 
-    ax.set_title(
-        f"Top Feature Contributions — {path}\n({note})",
-        fontsize=9, fontweight="bold", pad=8, color="#222"
-    )
+    ax.set_title(f"Top Feature Contributions -- {path}\n({note})",
+                 fontsize=9, fontweight="bold", pad=8, color="#222")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.tick_params(axis="x", labelsize=8, colors="#555")
@@ -311,7 +418,149 @@ def _shap_fig(result):
 
 
 # ════════════════════════════════════════════════════════════════
-# Main callback
+# Enhancement 3 — Digital Phenotype card
+# ════════════════════════════════════════════════════════════════
+
+def _metabolic_summary(vitals: dict, missing_vitals: list) -> str:
+    """One plain-language sentence about the patient's metabolic state."""
+    mv = set(missing_vitals)
+    parts = []
+
+    # Blood sugar assessment
+    if "HbA1c" not in mv and "Fasting_Glucose" not in mv:
+        hba1c = vitals["HbA1c"]
+        gluc  = vitals["Fasting_Glucose"]
+        if hba1c >= 6.5 or gluc >= 126:
+            parts.append("high blood sugar levels consistent with diabetes")
+        elif hba1c >= 5.7 or gluc >= 100:
+            parts.append("borderline blood sugar levels in the pre-diabetes range")
+        else:
+            parts.append("healthy blood sugar control")
+
+    # Insulin resistance
+    if "Fasting_Glucose" not in mv and "Fasting_Insulin" not in mv:
+        if vitals["HOMA_IR"] > 3.5:
+            parts.append("significant insulin resistance")
+        elif vitals["HOMA_IR"] > 2.0:
+            parts.append("early signs of insulin resistance")
+
+    # Inflammation
+    if "hsCRP" not in mv:
+        if vitals["hsCRP"] > 3.0:
+            parts.append("high systemic inflammation")
+        elif vitals["hsCRP"] > 1.0:
+            parts.append("mild inflammation")
+
+    if not parts:
+        return "Based on the available measurements, your metabolic profile is being assessed."
+
+    if len(parts) == 1:
+        return f"Your body shows {parts[0]}."
+    if len(parts) == 2:
+        return f"Your body shows {parts[0]} alongside {parts[1]}."
+    return f"Your body shows {parts[0]}, {parts[1]}, and {parts[2]}."
+
+
+def _phenotype_card(result: dict) -> str:
+    vitals         = result["vitals"]
+    missing_vitals = set(result["data_completeness"]["missing_vitals"])
+    path           = result["primary_path"]
+    col            = result["path_color"]
+    plan           = result["lifestyle_plan"]
+
+    # ── Determine which areas to show ────────────────────────────
+    visible_areas = []
+    for area, deps in _AREA_DEPS.items():
+        if not any(d in missing_vitals for d in deps):
+            visible_areas.append(area)
+
+    # ── Plain-language metabolic summary ─────────────────────────
+    summary = _metabolic_summary(vitals, list(missing_vitals))
+
+    # ── Traffic-light indicators ──────────────────────────────────
+    if visible_areas:
+        indicator_html = "<div style=\"display:flex;flex-wrap:wrap;gap:10px;margin:14px 0;\">"
+        for area in visible_areas:
+            emoji_code, label, bg, tc = _area_signal(area, vitals)
+            subtitle = _AREA_SUBTITLES.get(area, "")
+            indicator_html += f"""
+<div style="background:{bg};border-radius:10px;padding:10px 14px;
+            min-width:130px;text-align:center;flex:1;">
+  <div style="font-size:22px;">{emoji_code}</div>
+  <div style="font-size:13px;font-weight:700;color:{tc};margin-top:2px;">{label}</div>
+  <div style="font-size:11px;font-weight:700;color:#333;margin-top:1px;">{area}</div>
+  <div style="font-size:10px;color:#888;margin-top:1px;">{subtitle}</div>
+</div>"""
+        indicator_html += "</div>"
+    else:
+        indicator_html = ""
+
+    # Incomplete data note
+    incomplete_note = ""
+    if len(visible_areas) < 4:
+        incomplete_note = """
+<div style="font-size:12px;color:#888;font-style:italic;margin:8px 0;">
+  Add more measurements for a complete phenotype profile.
+</div>"""
+
+    # ── Friendly plan sentence ────────────────────────────────────
+    plan_sentence = _PATH_PLAN_SENTENCES.get(path, "Your personalised plan has been tailored to your metabolic profile.")
+
+    # ── Top 3 lifestyle actions (lowest personalized_rate = most room to improve) ──
+    sorted_pillars = sorted(plan.items(), key=lambda x: x[1]["personalized_rate"])[:3]
+    actions_html = ""
+    for _, rec in sorted_pillars:
+        plain = _PROTOCOL_PLAIN.get(rec["protocol"], rec["protocol"])
+        actions_html += f"""
+<div style="display:flex;align-items:flex-start;gap:10px;margin:6px 0;">
+  <div style="color:{col};font-size:16px;font-weight:700;flex-shrink:0;
+              margin-top:1px;">&#10003;</div>
+  <div style="font-size:14px;color:#333;line-height:1.4;">{plain}</div>
+</div>"""
+
+    return f"""
+<div style="background:#fff;border-radius:14px;padding:22px 26px;
+            box-shadow:0 4px 18px rgba(0,0,0,0.12);margin-top:14px;
+            font-family:'Segoe UI',Arial,sans-serif;">
+
+  <!-- Header -->
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;">
+    <span style="font-size:22px;">&#129516;</span>
+    <div style="font-size:17px;font-weight:800;color:#1565c0;">
+      Patient Digital Phenotype</div>
+  </div>
+  <div style="font-size:11px;color:#aaa;margin-bottom:14px;
+              border-bottom:1px solid #eee;padding-bottom:10px;">
+    A plain-language summary of this patient's metabolic health &mdash; designed to be shared with the patient.
+  </div>
+
+  <!-- Summary sentence -->
+  <div style="font-size:15px;color:#333;line-height:1.6;margin-bottom:4px;
+              font-weight:500;">
+    {summary}
+  </div>
+
+  <!-- Traffic lights -->
+  {indicator_html}
+  {incomplete_note}
+
+  <!-- Plan sentence -->
+  <div style="background:#f5f5f5;border-radius:8px;padding:12px 16px;margin:14px 0;">
+    <div style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;
+                letter-spacing:1px;margin-bottom:4px;">Your Personalised Plan</div>
+    <div style="font-size:14px;color:#333;line-height:1.5;">{plan_sentence}</div>
+  </div>
+
+  <!-- Top 3 actions -->
+  <div style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;
+              letter-spacing:1px;margin-bottom:6px;">Your Top Actions</div>
+  {actions_html}
+
+</div>"""
+
+
+# ════════════════════════════════════════════════════════════════
+# Main prediction callback
 # ════════════════════════════════════════════════════════════════
 
 def run_analysis(
@@ -339,23 +588,13 @@ def run_analysis(
         _plan_html(result),
         _adherence_gauge(result),
         _shap_fig(result),
+        _phenotype_card(result),
     )
 
 
 # ════════════════════════════════════════════════════════════════
 # Static HTML snippets
 # ════════════════════════════════════════════════════════════════
-
-_HEADER = """
-<div style="text-align:center;padding:18px 0 6px;font-family:'Segoe UI',Arial,sans-serif;">
-  <div style="font-size:28px;font-weight:800;color:#1565c0;">
-    Metabolic Intervention AI Dashboard
-  </div>
-  <div style="font-size:13px;color:#777;margin-top:4px;">
-    Pfizer CDI Hackathon &nbsp;&#183;&nbsp;
-    XGBoost Path Classifier + Rule-Based Recommendation Engine
-  </div>
-</div>"""
 
 _DISCLAIMER = """
 <div style="background:#fff3e0;border:1.5px solid #e65100;border-radius:8px;
@@ -381,33 +620,29 @@ _THRESHOLDS_TABLE = """
   <h3 style="color:#333;margin-bottom:10px;">Clinical Thresholds (Reference)</h3>
   <table style="border-collapse:collapse;width:100%;font-size:12px;">
     <tr style="background:#1565c0;color:#fff;">
-      <th style="padding:8px 12px;text-align:left;border-radius:4px 0 0 0;">Path</th>
+      <th style="padding:8px 12px;text-align:left;">Path</th>
       <th style="padding:8px 12px;text-align:left;">Key Criteria</th>
     </tr>
     <tr style="background:#ffebee;">
       <td style="padding:8px 12px;font-weight:700;color:#b71c1c;">GLP-1 Therapy</td>
       <td style="padding:8px 12px;color:#555;">
         BMI&ge;30 + (hsCRP&gt;3.0 or HbA1c&ge;6.5); or HbA1c&ge;7.5;
-        or BMI&ge;35 + family history
-      </td>
+        or BMI&ge;35 + family history</td>
     </tr>
     <tr style="background:#fff3e0;">
       <td style="padding:8px 12px;font-weight:700;color:#e65100;">Metformin</td>
       <td style="padding:8px 12px;color:#555;">
-        HbA1c 5.7&ndash;6.4% + (Fasting Insulin&gt;15 or TG/HDL&gt;3.0 or HOMA-IR&gt;3.5)
-      </td>
+        HbA1c 5.7&ndash;6.4% + (Fasting Insulin&gt;15 or TG/HDL&gt;3.0 or HOMA-IR&gt;3.5)</td>
     </tr>
     <tr style="background:#e0f2f1;">
       <td style="padding:8px 12px;font-weight:700;color:#00796b;">Precision Nutrition</td>
       <td style="padding:8px 12px;color:#555;">
-        BMI&ge;25 + (Microbiome&lt;4 or Fasting Glucose 90&ndash;110 mg/dL)
-      </td>
+        BMI&ge;25 + (Microbiome&lt;4 or Fasting Glucose 90&ndash;110 mg/dL)</td>
     </tr>
     <tr style="background:#e8f5e9;">
       <td style="padding:8px 12px;font-weight:700;color:#2e7d32;">Lifestyle Only</td>
       <td style="padding:8px 12px;color:#555;">
-        All other profiles &mdash; good metabolic flexibility
-      </td>
+        All other profiles &mdash; good metabolic flexibility</td>
     </tr>
   </table>
   <p style="font-size:10px;color:#999;margin-top:8px;font-style:italic;">
@@ -422,14 +657,14 @@ _THRESHOLDS_TABLE = """
 
 with gr.Blocks(
     theme=gr.themes.Soft(primary_hue="blue", neutral_hue="gray"),
-    title="Metabolic Intervention AI Dashboard",
+    title="Metabol-IA",
     css="""
         .gradio-container { max-width:1440px !important; }
         footer { display:none !important; }
     """,
 ) as demo:
 
-    gr.HTML(_HEADER)
+    gr.HTML(_make_header())
     gr.HTML(_DISCLAIMER)
 
     with gr.Tabs():
@@ -445,8 +680,7 @@ with gr.Blocks(
                         age         = gr.Slider(18, 90, value=45, step=1,
                                                 label="Age (years)")
                         gender      = gr.Dropdown(["Male", "Female"],
-                                                  value="Male",
-                                                  label="Biological Sex")
+                                                  value="Male", label="Biological Sex")
                         race        = gr.Dropdown(
                             ["Asian", "Black", "Hispanic", "MexAmerican",
                              "Other", "Unknown", "White"],
@@ -499,11 +733,7 @@ with gr.Blocks(
                             "Default 40 if unknown._"
                         )
 
-                    analyze_btn = gr.Button(
-                        "Analyze Patient",
-                        variant="primary",
-                        size="lg",
-                    )
+                    analyze_btn = gr.Button("Analyze Patient", variant="primary", size="lg")
 
                 # ── Right: output panels ─────────────────────────
                 with gr.Column(scale=3, min_width=480):
@@ -517,6 +747,7 @@ with gr.Blocks(
                     out_plan      = gr.HTML()
                     out_adherence = gr.HTML()
                     out_shap      = gr.Plot(label="Feature Contributions")
+                    out_phenotype = gr.HTML()   # Enhancement 3
 
             _inputs = [
                 age, gender, race, family_hist, smoking,
@@ -525,20 +756,19 @@ with gr.Blocks(
                 sleep_hours, physical_activity, fast_food,
                 microbiome_score, hrv_ms, cgm_tir, adi_score,
             ]
-            _outputs = [out_primary, out_plan, out_adherence, out_shap]
+            _outputs = [out_primary, out_plan, out_adherence, out_shap, out_phenotype]
             analyze_btn.click(fn=run_analysis, inputs=_inputs, outputs=_outputs)
 
         # ── Tab 2: About the Model ───────────────────────────────
         with gr.Tab("About the Model"):
             gr.HTML(_ABOUT_METRICS)
 
-            # Metric chips
             with gr.Row():
                 for label, val, bg, tc in [
                     ("Classifier Accuracy", "99.8%",        "#e8f5e9", "#2e7d32"),
                     ("Macro F1 Score",       "0.998",        "#e3f2fd", "#1565c0"),
                     ("5-Fold CV Accuracy",   "99.6% ± 0.3%", "#f3e5f5", "#6a1b9a"),
-                    ("Regressor MAE",        "± 1.1%",       "#fff3e0", "#e65100"),
+                    ("Regressor MAE",        "± 1.1%",  "#fff3e0", "#e65100"),
                 ]:
                     gr.HTML(f"""
                     <div style="background:{bg};border-radius:10px;padding:16px 20px;
