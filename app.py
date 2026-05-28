@@ -153,6 +153,42 @@ _AREA_SUBTITLES = {
     "Stress / HRV":        "heart rate variability",
 }
 
+# How many of the 29 model features each optional NM field contributes.
+# ADI_Score is NOT a model feature (engine only) → 0.
+_NM_FEATURE_COUNTS: dict = {
+    "WaistCirc":              1,
+    "Fasting_Insulin":        1,
+    "hsCRP":                  1,
+    "Sleep_Hours":            1,
+    "Physical_Activity_Mins": 1,
+    "Fast_Food_Meals_Per_Week": 1,
+    "Microbiome_Score":       1,
+    "HRV_ms":                 1,
+    "CGM_Time_in_Range_pct":  1,
+    "ADI_Score":              0,
+}
+
+# Human-readable display labels for ALL possible missing-field names
+# (both categorical dropdowns and NM-checkbox fields).
+_ALL_MISSING_LABELS: dict = {
+    # categoricals
+    "Gender":               "Biological Sex",
+    "Race":                 "Race / Ethnicity",
+    "FamilyHistory":        "Family History",
+    "Smoking":              "Smoking Status",
+    # NM-checkbox optionals
+    "WaistCirc":            "Waist Circumference",
+    "Fasting_Insulin":      "Fasting Insulin",
+    "hsCRP":                "hsCRP",
+    "Sleep_Hours":          "Sleep Duration",
+    "Physical_Activity_Mins": "Physical Activity",
+    "Fast_Food_Meals_Per_Week": "Fast Food intake",
+    "Microbiome_Score":     "Microbiome Score",
+    "HRV_ms":               "Heart Rate Variability",
+    "CGM_Time_in_Range_pct": "CGM Time in Range",
+    "ADI_Score":            "Area Deprivation Index",
+}
+
 
 # ════════════════════════════════════════════════════════════════
 # Enhancement 2 — Branding header
@@ -211,11 +247,9 @@ def _completeness_badge(dc: dict) -> str:
             f'&#10003; Complete data &mdash; prediction based on all {total} model parameters'
             f'</div>'
         )
-    label_map = {
-        "Gender": "Biological Sex", "Race": "Race/Ethnicity",
-        "FamilyHistory": "Family History", "Smoking": "Smoking Status",
-    }
-    missing_str = ", ".join(label_map.get(f, f) for f in dc["missing_fields"])
+    missing_str = ", ".join(
+        _ALL_MISSING_LABELS.get(f, f) for f in dc["missing_fields"]
+    )
     return (
         f'<div style="font-size:11px;color:#b71c1c;font-weight:600;'
         f'background:#fff8e1;border:1px solid #ffe082;border-radius:5px;'
@@ -565,24 +599,65 @@ def _phenotype_card(result: dict) -> str:
 
 def run_analysis(
     age, gender, race, family_hist, smoking,
-    bmi, waist_circ,
-    hba1c, fasting_glucose, fasting_insulin, hdl, triglycerides, hscrp,
-    sleep_hours, physical_activity, fast_food,
-    microbiome_score, hrv_ms, cgm_tir, adi_score,
+    bmi,
+    waist_circ,        nm_waist_circ,
+    hba1c, fasting_glucose,
+    fasting_insulin,   nm_fasting_insulin,
+    hdl, triglycerides,
+    hscrp,             nm_hscrp,
+    sleep_hours,       nm_sleep_hours,
+    physical_activity, nm_physical_activity,
+    fast_food,         nm_fast_food,
+    microbiome_score,  nm_microbiome_score,
+    hrv_ms,            nm_hrv_ms,
+    cgm_tir,           nm_cgm_tir,
+    adi_score,         nm_adi_score,
 ):
+    # Build raw dict — pass None for every NM-ticked optional field.
+    # predict.py _sanitise() handles None → clinical default + missing_vitals flag.
     raw = {
         "Age": age, "Gender": gender, "FamilyHistory": family_hist,
         "Smoking": smoking, "Race": race,
-        "BMI": bmi, "WaistCirc": waist_circ,
+        "BMI": bmi,
+        "WaistCirc":              None if nm_waist_circ        else waist_circ,
         "HbA1c": hba1c, "Fasting_Glucose": fasting_glucose,
-        "Fasting_Insulin": fasting_insulin, "HDL": hdl,
-        "Triglycerides": triglycerides, "hsCRP": hscrp,
-        "Sleep_Hours": sleep_hours, "Physical_Activity_Mins": physical_activity,
-        "Fast_Food_Meals_Per_Week": fast_food,
-        "Microbiome_Score": microbiome_score, "HRV_ms": hrv_ms,
-        "CGM_Time_in_Range_pct": cgm_tir, "ADI_Score": adi_score,
+        "Fasting_Insulin":        None if nm_fasting_insulin   else fasting_insulin,
+        "HDL": hdl, "Triglycerides": triglycerides,
+        "hsCRP":                  None if nm_hscrp             else hscrp,
+        "Sleep_Hours":            None if nm_sleep_hours       else sleep_hours,
+        "Physical_Activity_Mins": None if nm_physical_activity else physical_activity,
+        "Fast_Food_Meals_Per_Week": None if nm_fast_food       else fast_food,
+        "Microbiome_Score":       None if nm_microbiome_score  else microbiome_score,
+        "HRV_ms":                 None if nm_hrv_ms            else hrv_ms,
+        "CGM_Time_in_Range_pct":  None if nm_cgm_tir           else cgm_tir,
+        "ADI_Score":              None if nm_adi_score          else adi_score,
     }
+
     result = predict_patient(raw)
+
+    # Augment data_completeness with NM-checkbox info.
+    # predict.py already counted categorical missing features;
+    # here we subtract the NM-ticked optional feature counts.
+    nm_map = {
+        "WaistCirc":              nm_waist_circ,
+        "Fasting_Insulin":        nm_fasting_insulin,
+        "hsCRP":                  nm_hscrp,
+        "Sleep_Hours":            nm_sleep_hours,
+        "Physical_Activity_Mins": nm_physical_activity,
+        "Fast_Food_Meals_Per_Week": nm_fast_food,
+        "Microbiome_Score":       nm_microbiome_score,
+        "HRV_ms":                 nm_hrv_ms,
+        "CGM_Time_in_Range_pct":  nm_cgm_tir,
+        "ADI_Score":              nm_adi_score,
+    }
+    nm_missing = [f for f, ticked in nm_map.items() if ticked]
+    nm_feat_cost = sum(_NM_FEATURE_COUNTS[f] for f in nm_missing)
+
+    dc = result["data_completeness"]
+    dc["provided_features"] = max(0, dc["provided_features"] - nm_feat_cost)
+    dc["missing_fields"]    = dc["missing_fields"] + nm_missing
+    dc["is_partial"]        = dc["is_partial"] or bool(nm_missing)
+
     return (
         _primary_card(result),
         _plan_html(result),
@@ -696,6 +771,8 @@ with gr.Blocks(
                                                label="BMI (kg/m²)")
                         waist_circ = gr.Slider(50, 170, value=88, step=1,
                                                label="Waist Circumference (cm)")
+                        nm_waist_circ = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
 
                     with gr.Accordion("Biomarkers", open=True):
                         hba1c           = gr.Slider(4.0, 12.0, value=5.4, step=0.1,
@@ -704,30 +781,48 @@ with gr.Blocks(
                                                     label="Fasting Glucose (mg/dL)")
                         fasting_insulin = gr.Slider(1.0, 120.0, value=10.0, step=0.5,
                                                     label="Fasting Insulin (μIU/mL)")
+                        nm_fasting_insulin = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
                         hdl             = gr.Slider(20, 100, value=55, step=1,
                                                     label="HDL Cholesterol (mg/dL)")
                         triglycerides   = gr.Slider(30, 600, value=120, step=5,
                                                     label="Triglycerides (mg/dL)")
                         hscrp           = gr.Slider(0.1, 15.0, value=1.0, step=0.1,
                                                     label="hsCRP (mg/L)")
+                        nm_hscrp        = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
 
                     with gr.Accordion("Lifestyle", open=True):
-                        sleep_hours       = gr.Slider(3.0, 12.0, value=7.0, step=0.25,
-                                                      label="Sleep Duration (hours/night)")
+                        sleep_hours = gr.Slider(3.0, 12.0, value=7.0, step=0.25,
+                                                label="Sleep Duration (hours/night)")
+                        nm_sleep_hours = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
                         physical_activity = gr.Slider(0, 600, value=150, step=10,
                                                       label="Physical Activity (min/week)")
-                        fast_food         = gr.Slider(0, 21, value=2, step=1,
-                                                      label="Fast Food Meals (per week)")
+                        nm_physical_activity = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
+                        fast_food = gr.Slider(0, 21, value=2, step=1,
+                                              label="Fast Food Meals (per week)")
+                        nm_fast_food = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
 
                     with gr.Accordion("Advanced / Wearable", open=False):
                         microbiome_score = gr.Slider(0.0, 10.0, value=5.0, step=0.1,
                                                      label="Microbiome Health Score (0–10)")
-                        hrv_ms           = gr.Slider(10, 150, value=60, step=1,
-                                                     label="Heart Rate Variability (ms)")
-                        cgm_tir          = gr.Slider(0, 100, value=80, step=1,
-                                                     label="CGM Time in Range (%)")
-                        adi_score        = gr.Slider(0, 100, value=40, step=1,
-                                                     label="Area Deprivation Index (0–100)")
+                        nm_microbiome_score = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
+                        hrv_ms = gr.Slider(10, 150, value=60, step=1,
+                                           label="Heart Rate Variability (ms)")
+                        nm_hrv_ms = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
+                        cgm_tir = gr.Slider(0, 100, value=80, step=1,
+                                            label="CGM Time in Range (%)")
+                        nm_cgm_tir = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
+                        adi_score = gr.Slider(0, 100, value=40, step=1,
+                                              label="Area Deprivation Index (0–100)")
+                        nm_adi_score = gr.Checkbox(
+                            label="Not measured / unavailable", value=False)
                         gr.Markdown(
                             "_ADI: 0 = least deprived, 100 = most deprived. "
                             "Default 40 if unknown._"
@@ -747,14 +842,43 @@ with gr.Blocks(
                     out_plan      = gr.HTML()
                     out_adherence = gr.HTML()
                     out_shap      = gr.Plot(label="Feature Contributions")
-                    out_phenotype = gr.HTML()   # Enhancement 3
+                    out_phenotype = gr.HTML()
+
+            # ── Wire NM checkboxes → disable/enable sliders ──────
+            _nm_pairs = [
+                (nm_waist_circ,        waist_circ),
+                (nm_fasting_insulin,   fasting_insulin),
+                (nm_hscrp,             hscrp),
+                (nm_sleep_hours,       sleep_hours),
+                (nm_physical_activity, physical_activity),
+                (nm_fast_food,         fast_food),
+                (nm_microbiome_score,  microbiome_score),
+                (nm_hrv_ms,            hrv_ms),
+                (nm_cgm_tir,           cgm_tir),
+                (nm_adi_score,         adi_score),
+            ]
+            for nm_cb, slider in _nm_pairs:
+                nm_cb.change(
+                    fn=lambda checked: gr.update(interactive=not checked),
+                    inputs=[nm_cb],
+                    outputs=[slider],
+                )
 
             _inputs = [
                 age, gender, race, family_hist, smoking,
-                bmi, waist_circ,
-                hba1c, fasting_glucose, fasting_insulin, hdl, triglycerides, hscrp,
-                sleep_hours, physical_activity, fast_food,
-                microbiome_score, hrv_ms, cgm_tir, adi_score,
+                bmi,
+                waist_circ,        nm_waist_circ,
+                hba1c, fasting_glucose,
+                fasting_insulin,   nm_fasting_insulin,
+                hdl, triglycerides,
+                hscrp,             nm_hscrp,
+                sleep_hours,       nm_sleep_hours,
+                physical_activity, nm_physical_activity,
+                fast_food,         nm_fast_food,
+                microbiome_score,  nm_microbiome_score,
+                hrv_ms,            nm_hrv_ms,
+                cgm_tir,           nm_cgm_tir,
+                adi_score,         nm_adi_score,
             ]
             _outputs = [out_primary, out_plan, out_adherence, out_shap, out_phenotype]
             analyze_btn.click(fn=run_analysis, inputs=_inputs, outputs=_outputs)
