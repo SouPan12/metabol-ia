@@ -31,11 +31,30 @@ except Exception as _shap_err:
     print(f"  SHAP unavailable ({_shap_err}) -- using feature_importances_ fallback.")
 
 # ── Load logo once at startup ────────────────────────────────────
-def _b64_img(path: str) -> str:
-    if os.path.exists(path):
-        with open(path, "rb") as f:
-            return base64.b64encode(f.read()).decode()
-    return ""
+def _b64_img(path: str, max_height: int = 140) -> str:
+    """
+    Load an image, resize it so its height <= max_height (2× display
+    size for retina), and return a base64-encoded PNG string.
+    Resizing is critical for large source files: a raw 6 MB PNG becomes
+    ~8 MB of base64 which Gradio's HTML sanitiser truncates; a 140 px
+    tall thumbnail is ~40-80 KB and renders reliably.
+    """
+    if not os.path.exists(path):
+        return ""
+    try:
+        from PIL import Image
+        import io as _io
+        img = Image.open(path).convert("RGBA")
+        w, h = img.size
+        if h > max_height:
+            new_w = max(1, int(w * max_height / h))
+            img = img.resize((new_w, max_height), Image.LANCZOS)
+        buf = _io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception as e:
+        print(f"  Logo load failed: {e}")
+        return ""
 
 _LOGO_B64 = _b64_img("logo.png")
 

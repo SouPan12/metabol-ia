@@ -1,9 +1,11 @@
-# Large binary model files (tracked via HF Spaces / Git LFS if needed)
-*.pkl
-*.csv
+# Training dataset (not needed to run the app)
+hybrid_metabolic_dataset.csv
+
+# Python cache
 
 # Python cache
 __pycache__/
+
 *.pyc
 *.pyo
 
