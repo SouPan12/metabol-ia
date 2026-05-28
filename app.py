@@ -13,7 +13,6 @@ Hard rules respected:
 import warnings
 warnings.filterwarnings("ignore")
 
-import io
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
@@ -76,6 +75,36 @@ def _conf_bars(all_conf, predicted):
     return html
 
 
+def _completeness_badge(dc: dict) -> str:
+    """Render a small data-completeness chip below the primary card banner."""
+    provided = dc["provided_features"]
+    total    = dc["total_features"]
+    missing  = dc["missing_fields"]
+
+    if not dc["is_partial"]:
+        return (
+            f"<div style=\"font-size:11px;color:#2e7d32;font-weight:600;"
+            f"margin-top:8px;\">&#10003; Complete data &mdash; "
+            f"prediction based on all {total} model parameters</div>"
+        )
+
+    label_map = {
+        "Gender": "Biological Sex",
+        "Race": "Race/Ethnicity",
+        "FamilyHistory": "Family History",
+        "Smoking": "Smoking Status",
+    }
+    missing_labels = ", ".join(label_map.get(f, f) for f in missing)
+    return (
+        f"<div style=\"font-size:11px;color:#b71c1c;font-weight:600;"
+        f"background:#fff8e1;border:1px solid #ffe082;border-radius:5px;"
+        f"padding:5px 10px;margin-top:8px;\">"
+        f"&#9888; Partial data &mdash; prediction based on {provided}/{total} "
+        f"model parameters. Missing: {missing_labels}. "
+        f"Interpret with caution.</div>"
+    )
+
+
 def _primary_card(result):
     path  = result["primary_path"]
     col   = result["path_color"]
@@ -84,6 +113,7 @@ def _primary_card(result):
     prob  = result["initial_probability"]
     prob_txt = f"{prob:.1f}%" if prob is not None else "N/A — pharmacotherapy indicated"
     bars  = _conf_bars(result["all_confidences"], path)
+    badge = _completeness_badge(result["data_completeness"])
 
     return f"""
 <div style="border-radius:14px;overflow:hidden;box-shadow:0 4px 18px rgba(0,0,0,0.15);
@@ -109,6 +139,7 @@ def _primary_card(result):
     <div style="font-size:10px;font-weight:700;color:#666;text-transform:uppercase;
                 letter-spacing:1.5px;margin-bottom:8px;">All-Class Probabilities</div>
     {bars}
+    {badge}
   </div>
 </div>"""
 
