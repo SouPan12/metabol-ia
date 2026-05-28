@@ -1,0 +1,12 @@
+# Large binary model files (tracked via HF Spaces / Git LFS if needed)
+*.pkl
+*.csv
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs
+app_launch.log
+*.log
